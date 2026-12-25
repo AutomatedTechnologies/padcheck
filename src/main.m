@@ -221,12 +221,12 @@ static PadIdentity identityFor(GCController *c, HIDIdentity hid) {
 static NSString *hidStringProp(IOHIDDeviceRef dev, const char *key) {
     CFTypeRef v = IOHIDDeviceGetProperty(dev, CFStringCreateWithCString(
         kCFAllocatorDefault, key, kCFStringEncodingUTF8));
-    return [v isKindOfClass:NSString.class] ? (NSString *)v : nil;
+    return [(__bridge id)v isKindOfClass:NSString.class] ? (__bridge NSString *)v : nil;
 }
 static NSNumber *hidNumberProp(IOHIDDeviceRef dev, const char *key) {
     CFTypeRef v = IOHIDDeviceGetProperty(dev, CFStringCreateWithCString(
         kCFAllocatorDefault, key, kCFStringEncodingUTF8));
-    return [v isKindOfClass:NSNumber.class] ? (NSNumber *)v : nil;
+    return [(__bridge id)v isKindOfClass:NSNumber.class] ? (__bridge NSNumber *)v : nil;
 }
 
 @interface AppDelegate : NSObject <NSApplicationDelegate>
