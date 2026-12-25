@@ -10,7 +10,7 @@ import hashlib, os, plistlib, shutil, struct, subprocess, sys, zipfile
 from pathlib import Path
 
 ROOT=Path(__file__).resolve().parent.parent
-VERSION="0.1.1"; NAME="PadCheck"; BUNDLE_ID="com.detroitautomationacademy.padcheck"; MINOS="10.15"
+VERSION="0.2.0"; NAME="PadCheck"; BUNDLE_ID="com.detroitautomationacademy.padcheck"; MINOS="10.15"
 DIST=ROOT/"dist"; APP=DIST/f"{NAME}.app"; ZIP=DIST/f"{NAME}-{VERSION}.zip"
 SOURCES=['src/main.m', 'src/padcore.c', 'src/padcore.h']; FRAMEWORKS=['Cocoa', 'GameController', 'IOKit']
 PASS=FAIL=0
@@ -91,7 +91,7 @@ def main():
         for p in sorted(APP.rglob("*")):
             if p.is_file(): entries.append((str(p.relative_to(DIST)),p))
         for rel in SOURCES+["build.sh","README.md","LICENSE-ACADEMY.txt",
-                            "tests/run-tests.sh","tools/make-icon.py",
+                            "tests/run-tests.sh","tools/make-icon.py","docs/xbox-accessories-official.md",
                             "tools/package.py","packaging/Info.plist"]:
             entries.append((f"source/{rel}",ROOT/rel))
         # tests source files

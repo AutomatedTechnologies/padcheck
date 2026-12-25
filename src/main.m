@@ -10,13 +10,16 @@
 #include "padcore.h"
 #include <string.h>
 
-static NSString *const kVersion = @"0.1.1";
+static NSString *const kVersion = @"0.2.0";
 
 @interface PadView : NSView
 @property (nonatomic) PadState state;
 @property (nonatomic, copy) NSString *headline;
 @property (nonatomic, copy) NSString *detail;
 @property (nonatomic, copy) NSString *identity;
+@property (nonatomic, copy) NSString *deviceLine;
+@property (nonatomic, copy) NSString *rawLine;
+@property (nonatomic, copy) NSString *statusLine;
 @end
 
 @implementation PadView
@@ -41,6 +44,8 @@ static NSString *const kVersion = @"0.1.1";
         NSForegroundColorAttributeName:
             [NSColor colorWithCalibratedWhite:0.65 alpha:1.0]};
     [self.identity drawAtPoint:NSMakePoint(24, 74)
+                withAttributes:smallAttrs];
+    [self.deviceLine drawAtPoint:NSMakePoint(24, 92)
                 withAttributes:smallAttrs];
 
     /* Thumbsticks */
@@ -79,11 +84,22 @@ static NSString *const kVersion = @"0.1.1";
     [self drawPadButton:NSMakeRect(344, 150, 44, 26)
                      on:(s.buttons & PAD_BTN_MENU) label:@"Menu"];
 
+    [self drawPadButton:NSMakeRect(318, 184, 44, 26)
+                     on:(s.buttons & PAD_BTN_SHARE) label:@"Share"];
+    [self drawPadButton:NSMakeRect(318, 118, 44, 26)
+                     on:(s.buttons & PAD_BTN_GUIDE) label:@"Xbox"];
     char buf[256];
     pad_format_summary(&s, buf, sizeof buf);
     NSString *summary = [NSString stringWithUTF8String:buf];
-    [summary drawAtPoint:NSMakePoint(24, NSHeight(b) - 34)
+    [summary drawAtPoint:NSMakePoint(24, NSHeight(b) - 96)
           withAttributes:bodyAttrs];
+    [self.rawLine drawAtPoint:NSMakePoint(24, NSHeight(b) - 76)
+          withAttributes:smallAttrs];
+    [self.statusLine drawAtPoint:NSMakePoint(24, NSHeight(b) - 58)
+          withAttributes:smallAttrs];
+    [@"Firmware update / button remapping / profiles: Xbox Accessories app only (official) - not on macOS."
+        drawAtPoint:NSMakePoint(24, NSHeight(b) - 40)
+          withAttributes:smallAttrs];
 }
 - (void)drawStickAt:(NSPoint)c x:(float)x y:(float)y
             pressed:(BOOL)pressed label:(NSString *)label {
@@ -196,17 +212,65 @@ static PadIdentity identityFor(GCController *c, HIDIdentity hid) {
     return id;
 }
 
+
+/* --- HID direct engine (observed Xbox Bluetooth report format;
+   Microsoft does not publish the wire format). GameController on
+   Catalina gives profile=none for this pad, so live input, battery,
+   and rumble go through IOKit HID reports directly. --- */
+@interface AppDelegate ()
+- (void)hidDeviceMatched:(IOHIDDeviceRef)dev;
+- (void)hidDeviceRemoved:(IOHIDDeviceRef)dev;
+- (void)hidReport:(const unsigned char *)data length:(CFIndex)len
+           device:(IOHIDDeviceRef)dev;
+@end
+
+static void hidMatchedCB(void *ctx, IOReturn r, void *sender,
+                         IOHIDDeviceRef dev) {
+    (void)r; (void)sender;
+    [(__bridge AppDelegate *)ctx hidDeviceMatched:dev];
+}
+static void hidRemovedCB(void *ctx, IOReturn r, void *sender,
+                         IOHIDDeviceRef dev) {
+    (void)r; (void)sender;
+    [(__bridge AppDelegate *)ctx hidDeviceRemoved:dev];
+}
+static void hidReportCB(void *ctx, IOReturn r, void *sender,
+                        IOHIDReportType type, uint32_t reportID,
+                        uint8_t *report, CFIndex len) {
+    (void)r; (void)type; (void)reportID;
+    [(__bridge AppDelegate *)ctx hidReport:report length:len
+                                    device:(IOHIDDeviceRef)sender];
+}
+static NSString *hidStringProp(IOHIDDeviceRef dev, const char *key) {
+    CFTypeRef v = IOHIDDeviceGetProperty(dev, CFStringCreateWithCString(
+        kCFAllocatorDefault, key, kCFStringEncodingUTF8));
+    return [v isKindOfClass:NSString.class] ? (NSString *)v : nil;
+}
+static NSNumber *hidNumberProp(IOHIDDeviceRef dev, const char *key) {
+    CFTypeRef v = IOHIDDeviceGetProperty(dev, CFStringCreateWithCString(
+        kCFAllocatorDefault, key, kCFStringEncodingUTF8));
+    return [v isKindOfClass:NSNumber.class] ? (NSNumber *)v : nil;
+}
+
 @interface AppDelegate : NSObject <NSApplicationDelegate>
 @property (nonatomic, strong) NSWindow *window;
 @property (nonatomic, strong) PadView *view;
 @property (nonatomic, strong) NSTimer *timer;
+@property (nonatomic) IOHIDManagerRef hidManager;
+@property (nonatomic, strong) NSMutableArray *hidDevices;
+@property (nonatomic) NSInteger hidSelected;
+@property (nonatomic) PadState hidState;
+@property (nonatomic) int hidCharging;
+@property (nonatomic, copy) NSString *hidRaw;
+@property (nonatomic, copy) NSString *hidStatus;
+@property (nonatomic) BOOL hidOpened;
 @end
 
 @implementation AppDelegate
 - (void)applicationDidFinishLaunching:(NSNotification *)note {
     (void)note;
     [self buildMenu];
-    NSRect frame = NSMakeRect(0, 0, 680, 440);
+    NSRect frame = NSMakeRect(0, 0, 680, 560);
     self.window = [[NSWindow alloc]
         initWithContentRect:frame
                   styleMask:(NSWindowStyleMaskTitled |
@@ -230,12 +294,164 @@ static PadIdentity identityFor(GCController *c, HIDIdentity hid) {
                name:GCControllerDidDisconnectNotification object:nil];
     if ([GCController respondsToSelector:@selector(startWirelessControllerDiscoveryWithCompletionHandler:)])
         [GCController startWirelessControllerDiscoveryWithCompletionHandler:nil];
+    [self buildControls];
+    [self setupHID];
     self.timer = [NSTimer scheduledTimerWithTimeInterval:1.0 / 30.0
                                                   target:self
                                                 selector:@selector(refresh)
                                                 userInfo:nil repeats:YES];
     [self refresh];
 }
+
+- (IOHIDDeviceRef)selectedHID {
+    if (!self.hidDevices.count) return NULL;
+    NSInteger i = MIN(MAX(self.hidSelected, 0),
+                      (NSInteger)self.hidDevices.count - 1);
+    return (IOHIDDeviceRef)[self.hidDevices[i] pointerValue];
+}
+- (void)buildControls {
+    NSArray *labels = @[@"Rumble L", @"Rumble R", @"Rumble Both",
+                        @"Triggers", @"Stop", @"Next pad"];
+    for (NSUInteger i = 0; i < labels.count; i++) {
+        NSButton *b = [[NSButton alloc]
+            initWithFrame:NSMakeRect(24 + (CGFloat)i * 106, 522, 100, 28)];
+        b.title = labels[i];
+        b.bezelStyle = NSBezelStyleRounded;
+        b.tag = (NSInteger)i;
+        b.target = self;
+        b.action = @selector(controlPressed:);
+        [self.view addSubview:b];
+    }
+}
+- (void)setupHID {
+    self.hidDevices = [NSMutableArray array];
+    PadState st; memset(&st, 0, sizeof st); st.battery = -1.0f;
+    self.hidState = st;
+    self.hidRaw = @"raw: (no HID report yet) dz=0.12";
+    self.hidStatus = @"HID: waiting for Xbox pad (VID 045E)";
+    IOHIDManagerRef mgr = IOHIDManagerCreate(kCFAllocatorDefault,
+                                             kIOHIDOptionsTypeNone);
+    self.hidManager = mgr;
+    if (!mgr) { self.hidStatus = @"HID: manager creation failed"; return; }
+    NSMutableArray *matching = [NSMutableArray array];
+    for (NSNumber *usage in @[@4, @5])
+        [matching addObject:@{@kIOHIDVendorIDKey: @0x045E,
+                              @kIOHIDDeviceUsagePageKey: @1,
+                              @kIOHIDDeviceUsageKey: usage}];
+    IOHIDManagerSetDeviceMatchingMultiple(mgr, (__bridge CFArrayRef)matching);
+    IOHIDManagerRegisterDeviceMatchingCallback(mgr, hidMatchedCB,
+                                               (__bridge void *)self);
+    IOHIDManagerRegisterDeviceRemovalCallback(mgr, hidRemovedCB,
+                                              (__bridge void *)self);
+    IOHIDManagerRegisterInputReportCallback(mgr, hidReportCB,
+                                            (__bridge void *)self);
+    IOHIDManagerScheduleWithRunLoop(mgr, CFRunLoopGetMain(),
+                                    kCFRunLoopDefaultMode);
+    IOReturn r = IOHIDManagerOpen(mgr, kIOHIDOptionsTypeNone);
+    if (r != kIOReturnSuccess)
+        self.hidStatus = [NSString stringWithFormat:
+            @"HID: manager open failed (0x%x)", r];
+}
+- (void)openSelectedHID {
+    IOHIDDeviceRef dev = [self selectedHID];
+    self.hidOpened = NO;
+    if (!dev) return;
+    IOReturn r = IOHIDDeviceOpen(dev, kIOHIDOptionsTypeNone);
+    self.hidOpened = (r == kIOReturnSuccess);
+    self.hidStatus = self.hidOpened
+        ? @"HID: open, reading reports directly (observed format)"
+        : [NSString stringWithFormat:
+           @"HID: device open failed (0x%x) - input may be OS-held", r];
+}
+- (void)hidDeviceMatched:(IOHIDDeviceRef)dev {
+    NSValue *v = [NSValue valueWithPointer:dev];
+    if (![self.hidDevices containsObject:v]) {
+        [self.hidDevices addObject:v];
+        if (self.hidDevices.count == 1) [self openSelectedHID];
+    }
+    [self refresh];
+}
+- (void)hidDeviceRemoved:(IOHIDDeviceRef)dev {
+    [self.hidDevices removeObject:[NSValue valueWithPointer:dev]];
+    if (self.hidSelected >= (NSInteger)self.hidDevices.count)
+        self.hidSelected = 0;
+    PadState st; memset(&st, 0, sizeof st); st.battery = -1.0f;
+    self.hidState = st;
+    self.hidStatus = self.hidDevices.count
+        ? @"HID: pad disconnected, another remains"
+        : @"HID: pad disconnected";
+    if (self.hidDevices.count) [self openSelectedHID];
+    [self refresh];
+}
+- (void)hidReport:(const unsigned char *)data length:(CFIndex)len
+           device:(IOHIDDeviceRef)dev {
+    if (dev != [self selectedHID]) return;
+    /* IOKit may deliver report without ID byte for single-report
+       devices; Xbox BT reports carry IDs 0x01/0x02/0x04. If the
+       first byte is not a known ID and length is 16/17 payload,
+       synthesize ID 0x01. */
+    unsigned char buf[64];
+    int n = (int)MIN(len, (CFIndex)sizeof buf);
+    memcpy(buf, data, (size_t)n);
+    PadState st = self.hidState;
+    int chg = self.hidCharging;
+    if (!pad_parse_bt_report(buf, n, &st, &chg) && (n == 16 || n == 15)) {
+        memmove(buf + 1, buf, (size_t)n);
+        buf[0] = 0x01;
+        pad_parse_bt_report(buf, n + 1, &st, &chg);
+        n += 1;
+    }
+    self.hidState = st;
+    self.hidCharging = chg;
+    char rbuf[256];
+    pad_format_raw(buf, n, rbuf, sizeof rbuf);
+    self.hidRaw = [NSString stringWithFormat:@"%s dz=0.12", rbuf];
+}
+- (void)sendRumbleLT:(int)lt rt:(int)rt strong:(int)strong weak:(int)weak {
+    IOHIDDeviceRef dev = [self selectedHID];
+    if (!dev || !self.hidOpened) {
+        self.hidStatus = @"Rumble: no open HID device - not sent";
+        [self refresh];
+        return;
+    }
+    NSString *transport = hidStringProp(dev, kIOHIDTransportKey) ?: @"";
+    BOOL usb = [transport localizedCaseInsensitiveContainsString:@"USB"];
+    unsigned char out[16];
+    int n = usb ? pad_build_rumble_usb(out, sizeof out, lt, rt, strong, weak)
+                : pad_build_rumble_bt(out, sizeof out, lt, rt, strong, weak);
+    IOReturn r = IOHIDDeviceSetReport(dev, kIOHIDReportTypeOutput,
+                                      out[0], out, n);
+    self.hidStatus = (r == kIOReturnSuccess)
+        ? [NSString stringWithFormat:
+           @"Rumble: sent %s report (%d bytes) LT=%d RT=%d strong=%d weak=%d",
+           usb ? "USB" : "Bluetooth", n, lt, rt, strong, weak]
+        : [NSString stringWithFormat:
+           @"Rumble: output report refused (0x%x) - not faked", r];
+    [self refresh];
+}
+- (void)controlPressed:(NSButton *)sender {
+    switch (sender.tag) {
+        case 0: [self sendRumbleLT:0 rt:0 strong:70 weak:0]; break;
+        case 1: [self sendRumbleLT:0 rt:0 strong:0 weak:70]; break;
+        case 2: [self sendRumbleLT:0 rt:0 strong:70 weak:70]; break;
+        case 3: [self sendRumbleLT:70 rt:70 strong:0 weak:0]; break;
+        case 4: [self sendRumbleLT:0 rt:0 strong:0 weak:0]; return;
+        case 5:
+            if (self.hidDevices.count > 1) {
+                self.hidSelected =
+                    (self.hidSelected + 1) % (NSInteger)self.hidDevices.count;
+                [self openSelectedHID];
+            }
+            [self refresh];
+            return;
+    }
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,
+                                 (int64_t)(0.6 * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{
+        [self sendRumbleLT:0 rt:0 strong:0 weak:0];
+    });
+}
+
 - (void)buildMenu {
     NSMenu *main = [[NSMenu alloc] init];
     NSMenuItem *appItem = [[NSMenuItem alloc] init];
@@ -260,7 +476,43 @@ static PadIdentity identityFor(GCController *c, HIDIdentity hid) {
     }
     return fallback;
 }
+
 - (void)refresh {
+    IOHIDDeviceRef dev = [self selectedHID];
+    if (dev) {
+        PadState s = self.hidState;
+        s.connected = 1;
+        NSNumber *vid = hidNumberProp(dev, kIOHIDVendorIDKey);
+        NSNumber *pid = hidNumberProp(dev, kIOHIDProductIDKey);
+        NSString *prod = hidStringProp(dev, kIOHIDProductKey);
+        NSString *mfr = hidStringProp(dev, kIOHIDManufacturerKey);
+        NSString *transport = hidStringProp(dev, kIOHIDTransportKey);
+        NSString *serial = hidStringProp(dev, kIOHIDSerialNumberKey);
+        NSNumber *ver = hidNumberProp(dev, kIOHIDVersionNumberKey);
+        char bbuf[64];
+        pad_format_battery(&s, self.hidCharging, bbuf, sizeof bbuf);
+        self.view.state = s;
+        self.view.headline = prod ?: @"Xbox controller";
+        self.view.detail = [NSString stringWithFormat:
+            @"Xbox family (HID direct) · %s%@ · pad %ld of %lu",
+            bbuf, s.battery >= 0 ? @" (HID battery report)"
+                                  : @" (no battery report yet)",
+            (long)self.hidSelected + 1,
+            (unsigned long)self.hidDevices.count];
+        self.view.identity = [NSString stringWithFormat:
+            @"hid=%04X:%04X product=\"%@\" manufacturer=\"%@\"",
+            vid.intValue, pid.intValue, prod ?: @"(nil)", mfr ?: @"(nil)"];
+        self.view.deviceLine = [NSString stringWithFormat:
+            @"transport=%@ version=%@ serial=%@",
+            transport ?: @"(unknown)",
+            ver ? [NSString stringWithFormat:@"0x%04X", ver.intValue]
+                : @"(not reported)",
+            serial ?: @"(not reported)"];
+        self.view.rawLine = self.hidRaw;
+        self.view.statusLine = self.hidStatus;
+        [self.view setNeedsDisplay:YES];
+        return;
+    }
     HIDIdentity hid = hidIdentity();
     GCController *c = [self pickController:hid];
     PadState s; memset(&s, 0, sizeof s); s.battery = -1.0f;
@@ -270,6 +522,9 @@ static PadIdentity identityFor(GCController *c, HIDIdentity hid) {
         self.view.detail = @"Pair an Xbox controller over Bluetooth or USB, "
                            @"then press any button.";
         self.view.identity = @"";
+        self.view.deviceLine = @"";
+        self.view.rawLine = self.hidRaw;
+        self.view.statusLine = self.hidStatus;
         [self.view setNeedsDisplay:YES];
         return;
     }
@@ -333,6 +588,9 @@ static PadIdentity identityFor(GCController *c, HIDIdentity hid) {
         [NSString stringWithUTF8String:bbuf],
         (unsigned long)GCController.controllers.count];
     self.view.identity = [NSString stringWithUTF8String:ibuf];
+    self.view.deviceLine = @"GameController path (no HID pad open)";
+    self.view.rawLine = self.hidRaw;
+    self.view.statusLine = self.hidStatus;
     [self.view setNeedsDisplay:YES];
 }
 - (BOOL)applicationShouldTerminateAfterLastWindowClosed:(NSApplication *)app {
@@ -348,12 +606,22 @@ int main(int argc, const char *argv[]) {
     if (argc > 1 && strcmp(argv[1], "--selftest") == 0) {
         PadState s; memset(&s, 0, sizeof s);
         s.connected = 1; s.buttons = PAD_BTN_A; s.battery = -1.0f;
-        char buf[256];
+        [self drawPadButton:NSMakeRect(318, 184, 44, 26)
+                     on:(s.buttons & PAD_BTN_SHARE) label:@"Share"];
+    [self drawPadButton:NSMakeRect(318, 118, 44, 26)
+                     on:(s.buttons & PAD_BTN_GUIDE) label:@"Xbox"];
+    char buf[256];
         pad_format_summary(&s, buf, sizeof buf);
         PadIdentity id; memset(&id, 0, sizeof id);
         id.vendor = "Unknown"; id.hid_vendor_id = 0x045E;
         id.hid_product_id = 0x02FD; id.has_extended_gamepad = 1;
         int xbox = pad_classify_identity(&id, NULL) == PAD_ID_XBOX;
+        unsigned char rep[17] = {0x01,0,0x80,0,0x80,0,0x80,0,0x80,
+                                 0,0,0,0,0,0x01,0,0x01};
+        PadState hs; memset(&hs, 0, sizeof hs); hs.battery = -1.0f;
+        int parsed = pad_parse_bt_report(rep, 17, &hs, NULL) &&
+                     (hs.buttons & PAD_BTN_A) && (hs.buttons & PAD_BTN_SHARE);
+        xbox = xbox && parsed;
         printf("PadCheck %s selftest: %s xbox-hid=%d\n",
                kVersion.UTF8String, buf, xbox);
         return (strstr(buf, "A LT=") && xbox) ? 0 : 1;

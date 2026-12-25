@@ -19,7 +19,8 @@ enum {
     PAD_BTN_LS = 1u << 6, PAD_BTN_RS = 1u << 7,
     PAD_BTN_MENU = 1u << 8, PAD_BTN_VIEW = 1u << 9,
     PAD_BTN_DPAD_UP = 1u << 10, PAD_BTN_DPAD_DOWN = 1u << 11,
-    PAD_BTN_DPAD_LEFT = 1u << 12, PAD_BTN_DPAD_RIGHT = 1u << 13
+    PAD_BTN_DPAD_LEFT = 1u << 12, PAD_BTN_DPAD_RIGHT = 1u << 13,
+    PAD_BTN_SHARE = 1u << 14, PAD_BTN_GUIDE = 1u << 15
 };
 
 /* 1 when the vendor/product strings identify an Xbox-family pad. */
@@ -61,5 +62,24 @@ float pad_clamp01(float v);
 int pad_format_summary(const PadState *s, char *buf, int cap);
 /* Battery label: "82%", "charging", or "battery n/a". */
 int pad_format_battery(const PadState *s, int charging, char *buf, int cap);
+
+/* --- Xbox Bluetooth HID reports (OBSERVED format, not official:
+   Microsoft does not publish the wire format; layout cross-checked
+   against SDL's HIDAPI Xbox driver and xpadneo behaviour).
+   Input report 0x01, 16 bytes (older firmware) or 17+ (Series,
+   Share in byte 16). Guide report 0x02. Battery report 0x04.
+   Returns 1 when parsed into *s (battery/guide update in place). */
+int pad_parse_bt_report(const unsigned char *data, int len,
+                        PadState *s, int *charging);
+/* Rumble output reports (observed). Magnitudes 0..100 per motor:
+   left/right impulse triggers, strong (left grip), weak (right grip).
+   Bluetooth: 9 bytes, report 0x03. USB GIP: 13 bytes, report 0x09.
+   Returns report length, or -1 on bad args. */
+int pad_build_rumble_bt(unsigned char *out, int cap,
+                        int lt, int rt, int strong, int weak);
+int pad_build_rumble_usb(unsigned char *out, int cap,
+                         int lt, int rt, int strong, int weak);
+/* Raw report hex for display. Returns length. */
+int pad_format_raw(const unsigned char *data, int len, char *buf, int cap);
 
 #endif

@@ -11,11 +11,11 @@
 	<key>CFBundleIdentifier</key>
 	<string>com.detroitautomationacademy.padcheck</string>
 	<key>CFBundleShortVersionString</key>
-	<string>0.1.1</string>
+	<string>0.2.0</string>
 	<key>CFBundleVersion</key>
-	<string>0.1.1</string>
+	<string>0.2.0</string>
 	<key>CFBundleGetInfoString</key>
-	<string>PadCheck 0.1.1</string>
+	<string>PadCheck 0.2.0</string>
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleInfoDictionaryVersion</key>
