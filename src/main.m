@@ -605,11 +605,7 @@ int main(int argc, const char *argv[]) {
     if (argc > 1 && strcmp(argv[1], "--selftest") == 0) {
         PadState s; memset(&s, 0, sizeof s);
         s.connected = 1; s.buttons = PAD_BTN_A; s.battery = -1.0f;
-        [self drawPadButton:NSMakeRect(318, 184, 44, 26)
-                     on:(s.buttons & PAD_BTN_SHARE) label:@"Share"];
-    [self drawPadButton:NSMakeRect(318, 118, 44, 26)
-                     on:(s.buttons & PAD_BTN_GUIDE) label:@"Xbox"];
-    char buf[256];
+        char buf[256];
         pad_format_summary(&s, buf, sizeof buf);
         PadIdentity id; memset(&id, 0, sizeof id);
         id.vendor = "Unknown"; id.hid_vendor_id = 0x045E;
