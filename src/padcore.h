@@ -24,6 +24,36 @@ enum {
 
 /* 1 when the vendor/product strings identify an Xbox-family pad. */
 int pad_is_xbox(const char *vendor, const char *product);
+
+/* Identity classification. On macOS 10.15 an Xbox pad can report
+   vendorName "Unknown" and no useful productCategory through
+   GameController, so name strings alone are not sufficient evidence.
+   The HID vendor ID is: Microsoft gamepads report VID 0x045E.
+   UNKNOWN is a first-class result: identity not reported, never
+   dressed up as non-Xbox. */
+typedef enum {
+    PAD_ID_UNKNOWN = 0, PAD_ID_XBOX = 1, PAD_ID_NON_XBOX = 2
+} PadIdentityKind;
+
+typedef struct {
+    const char *vendor;           /* GCController.vendorName, may be NULL */
+    const char *product_category; /* GCController.productCategory, may be NULL */
+    const char *hid_manufacturer; /* HID Manufacturer string, may be NULL */
+    const char *hid_product;      /* HID Product string, may be NULL */
+    int hid_vendor_id;            /* HID VendorID, -1 when unknown */
+    int hid_product_id;           /* HID ProductID, -1 when unknown */
+    int has_extended_gamepad;     /* profile evidence only, never identity */
+} PadIdentity;
+
+/* Classify; *reason (when non-NULL) receives a static string naming
+   the signal that decided it. */
+PadIdentityKind pad_classify_identity(const PadIdentity *id,
+                                      const char **reason);
+/* Raw identity fields for display, e.g.
+   vendor="Unknown" category=(nil) profile=extended hid=045E:02FD
+   product="Xbox Wireless Controller" manufacturer="Microsoft".
+   Returns length. */
+int pad_format_identity(const PadIdentity *id, char *buf, int cap);
 /* Clamp to -1..1 and apply a radial deadzone to one axis pair. */
 void pad_deadzone(float *x, float *y, float deadzone);
 float pad_clamp01(float v);

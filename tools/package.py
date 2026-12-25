@@ -10,9 +10,9 @@ import hashlib, os, plistlib, shutil, struct, subprocess, sys, zipfile
 from pathlib import Path
 
 ROOT=Path(__file__).resolve().parent.parent
-VERSION="0.1.0"; NAME="PadCheck"; BUNDLE_ID="com.detroitautomationacademy.padcheck"; MINOS="10.15"
+VERSION="0.1.1"; NAME="PadCheck"; BUNDLE_ID="com.detroitautomationacademy.padcheck"; MINOS="10.15"
 DIST=ROOT/"dist"; APP=DIST/f"{NAME}.app"; ZIP=DIST/f"{NAME}-{VERSION}.zip"
-SOURCES=['src/main.m', 'src/padcore.c', 'src/padcore.h']; FRAMEWORKS=['Cocoa', 'GameController']
+SOURCES=['src/main.m', 'src/padcore.c', 'src/padcore.h']; FRAMEWORKS=['Cocoa', 'GameController', 'IOKit']
 PASS=FAIL=0
 def gate(name,ok,detail=""):
     global PASS,FAIL

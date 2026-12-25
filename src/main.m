@@ -6,15 +6,17 @@
 #import <Cocoa/Cocoa.h>
 #import <GameController/GameController.h>
 #import <objc/message.h>
+#import <IOKit/hid/IOHIDManager.h>
 #include "padcore.h"
 #include <string.h>
 
-static NSString *const kVersion = @"0.1.0";
+static NSString *const kVersion = @"0.1.1";
 
 @interface PadView : NSView
 @property (nonatomic) PadState state;
 @property (nonatomic, copy) NSString *headline;
 @property (nonatomic, copy) NSString *detail;
+@property (nonatomic, copy) NSString *identity;
 @end
 
 @implementation PadView
@@ -34,6 +36,12 @@ static NSString *const kVersion = @"0.1.0";
             [NSColor colorWithCalibratedWhite:0.85 alpha:1.0]};
     [self.headline drawAtPoint:NSMakePoint(24, 20) withAttributes:titleAttrs];
     [self.detail drawAtPoint:NSMakePoint(24, 52) withAttributes:bodyAttrs];
+    NSDictionary *smallAttrs = @{
+        NSFontAttributeName: [NSFont systemFontOfSize:11],
+        NSForegroundColorAttributeName:
+            [NSColor colorWithCalibratedWhite:0.65 alpha:1.0]};
+    [self.identity drawAtPoint:NSMakePoint(24, 74)
+                withAttributes:smallAttrs];
 
     /* Thumbsticks */
     [self drawStickAt:NSMakePoint(150, 210) x:s.lx y:s.ly
@@ -125,6 +133,69 @@ static NSString *const kVersion = @"0.1.0";
 }
 @end
 
+
+/* HID identity fallback. On macOS 10.15 GameController can report an
+   Xbox pad as vendorName "Unknown" with no useful productCategory;
+   the HID vendor ID still identifies Microsoft hardware (0x045E).
+   Enumerate gamepad/joystick HID devices, Microsoft first. */
+typedef struct {
+    int vendorID, productID;
+    NSString *manufacturer, *product;
+} HIDIdentity;
+
+static HIDIdentity hidIdentity(void) {
+    HIDIdentity out; out.vendorID = -1; out.productID = -1;
+    out.manufacturer = nil; out.product = nil;
+    IOHIDManagerRef mgr = IOHIDManagerCreate(kCFAllocatorDefault,
+                                            kIOHIDOptionsTypeNone);
+    if (!mgr) return out;
+    NSMutableArray *matching = [NSMutableArray array];
+    for (NSNumber *usage in @[@4, @5]) { /* joystick, gamepad */
+        [matching addObject:@{
+            @kIOHIDDeviceUsagePageKey: @1,
+            @kIOHIDDeviceUsageKey: usage}];
+    }
+    IOHIDManagerSetDeviceMatchingMultiple(mgr,
+        (__bridge CFArrayRef)matching);
+    CFSetRef devices = IOHIDManagerCopyDevices(mgr);
+    if (devices) {
+        for (id devObj in (__bridge NSSet *)devices) {
+            IOHIDDeviceRef dev = (__bridge IOHIDDeviceRef)devObj;
+            NSNumber *vid = (__bridge NSNumber *)
+                IOHIDDeviceGetProperty(dev, CFSTR(kIOHIDVendorIDKey));
+            NSNumber *pid = (__bridge NSNumber *)
+                IOHIDDeviceGetProperty(dev, CFSTR(kIOHIDProductIDKey));
+            NSString *mfr = (__bridge NSString *)
+                IOHIDDeviceGetProperty(dev, CFSTR(kIOHIDManufacturerKey));
+            NSString *prod = (__bridge NSString *)
+                IOHIDDeviceGetProperty(dev, CFSTR(kIOHIDProductKey));
+            BOOL microsoft = vid && vid.intValue == 0x045E;
+            if (out.vendorID < 0 || microsoft) {
+                out.vendorID = vid ? vid.intValue : -1;
+                out.productID = pid ? pid.intValue : -1;
+                out.manufacturer = mfr;
+                out.product = prod;
+            }
+            if (microsoft) break;
+        }
+        CFRelease(devices);
+    }
+    CFRelease(mgr);
+    return out;
+}
+
+static PadIdentity identityFor(GCController *c, HIDIdentity hid) {
+    PadIdentity id; memset(&id, 0, sizeof id);
+    id.vendor = c.vendorName.UTF8String;
+    id.product_category = c.productCategory.UTF8String;
+    id.hid_manufacturer = hid.manufacturer.UTF8String;
+    id.hid_product = hid.product.UTF8String;
+    id.hid_vendor_id = hid.vendorID;
+    id.hid_product_id = hid.productID;
+    id.has_extended_gamepad = c.extendedGamepad != nil;
+    return id;
+}
+
 @interface AppDelegate : NSObject <NSApplicationDelegate>
 @property (nonatomic, strong) NSWindow *window;
 @property (nonatomic, strong) PadView *view;
@@ -179,24 +250,26 @@ static NSString *const kVersion = @"0.1.0";
     [main addItem:appItem];
     NSApp.mainMenu = main;
 }
-- (GCController *)pickController {
+- (GCController *)pickController:(HIDIdentity)hid {
     GCController *fallback = nil;
     for (GCController *c in GCController.controllers) {
         if (!fallback) fallback = c;
-        if (pad_is_xbox(c.vendorName.UTF8String,
-                        c.productCategory.UTF8String))
+        PadIdentity id = identityFor(c, hid);
+        if (pad_classify_identity(&id, NULL) == PAD_ID_XBOX)
             return c;
     }
     return fallback;
 }
 - (void)refresh {
-    GCController *c = [self pickController];
+    HIDIdentity hid = hidIdentity();
+    GCController *c = [self pickController:hid];
     PadState s; memset(&s, 0, sizeof s); s.battery = -1.0f;
     if (!c) {
         self.view.state = s;
         self.view.headline = @"No controller connected";
         self.view.detail = @"Pair an Xbox controller over Bluetooth or USB, "
                            @"then press any button.";
+        self.view.identity = @"";
         [self.view setNeedsDisplay:YES];
         return;
     }
@@ -239,15 +312,27 @@ static NSString *const kVersion = @"0.1.0";
     }
     char bbuf[64];
     pad_format_battery(&s, charging, bbuf, sizeof bbuf);
-    BOOL xbox = pad_is_xbox(c.vendorName.UTF8String,
-                            c.productCategory.UTF8String);
+    PadIdentity identity = identityFor(c, hid);
+    const char *reason = NULL;
+    PadIdentityKind kind = pad_classify_identity(&identity, &reason);
+    char ibuf[512];
+    pad_format_identity(&identity, ibuf, sizeof ibuf);
     self.view.state = s;
-    self.view.headline = c.vendorName ?: @"Controller";
+    if (kind == PAD_ID_XBOX &&
+        (!c.vendorName || [c.vendorName isEqualToString:@"Unknown"]))
+        self.view.headline = hid.product ?: @"Xbox controller";
+    else
+        self.view.headline = c.vendorName ?: @"Controller";
+    NSString *label = kind == PAD_ID_XBOX
+        ? [NSString stringWithFormat:@"Xbox family (%s)", reason]
+        : kind == PAD_ID_NON_XBOX
+            ? @"Non-Xbox pad (shown anyway)"
+            : @"Identity not reported by macOS (shown anyway)";
     self.view.detail = [NSString stringWithFormat:
-        @"%@ · %@ · %lu controller(s) seen",
-        xbox ? @"Xbox family" : @"Non-Xbox pad (shown anyway)",
+        @"%@ · %@ · %lu controller(s) seen", label,
         [NSString stringWithUTF8String:bbuf],
         (unsigned long)GCController.controllers.count];
+    self.view.identity = [NSString stringWithUTF8String:ibuf];
     [self.view setNeedsDisplay:YES];
 }
 - (BOOL)applicationShouldTerminateAfterLastWindowClosed:(NSApplication *)app {
@@ -265,8 +350,13 @@ int main(int argc, const char *argv[]) {
         s.connected = 1; s.buttons = PAD_BTN_A; s.battery = -1.0f;
         char buf[256];
         pad_format_summary(&s, buf, sizeof buf);
-        printf("PadCheck %s selftest: %s\n", kVersion.UTF8String, buf);
-        return strstr(buf, "A LT=") ? 0 : 1;
+        PadIdentity id; memset(&id, 0, sizeof id);
+        id.vendor = "Unknown"; id.hid_vendor_id = 0x045E;
+        id.hid_product_id = 0x02FD; id.has_extended_gamepad = 1;
+        int xbox = pad_classify_identity(&id, NULL) == PAD_ID_XBOX;
+        printf("PadCheck %s selftest: %s xbox-hid=%d\n",
+               kVersion.UTF8String, buf, xbox);
+        return (strstr(buf, "A LT=") && xbox) ? 0 : 1;
     }
     @autoreleasepool {
         NSApplication *app = NSApplication.sharedApplication;
