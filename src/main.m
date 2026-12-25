@@ -218,24 +218,6 @@ static PadIdentity identityFor(GCController *c, HIDIdentity hid) {
    Catalina gives profile=none for this pad, so live input, battery,
    and rumble go through IOKit HID reports directly. --- */
 
-@class AppDelegate;
-static void hidMatchedCB(void *ctx, IOReturn r, void *sender,
-                         IOHIDDeviceRef dev) {
-    (void)r; (void)sender;
-    [(__bridge AppDelegate *)ctx hidDeviceMatched:dev];
-}
-static void hidRemovedCB(void *ctx, IOReturn r, void *sender,
-                         IOHIDDeviceRef dev) {
-    (void)r; (void)sender;
-    [(__bridge AppDelegate *)ctx hidDeviceRemoved:dev];
-}
-static void hidReportCB(void *ctx, IOReturn r, void *sender,
-                        IOHIDReportType type, uint32_t reportID,
-                        uint8_t *report, CFIndex len) {
-    (void)r; (void)type; (void)reportID;
-    [(__bridge AppDelegate *)ctx hidReport:report length:len
-                                    device:(IOHIDDeviceRef)sender];
-}
 static NSString *hidStringProp(IOHIDDeviceRef dev, const char *key) {
     CFTypeRef v = IOHIDDeviceGetProperty(dev, CFStringCreateWithCString(
         kCFAllocatorDefault, key, kCFStringEncodingUTF8));
@@ -264,6 +246,24 @@ static NSNumber *hidNumberProp(IOHIDDeviceRef dev, const char *key) {
 - (void)hidReport:(const unsigned char *)data length:(CFIndex)len
            device:(IOHIDDeviceRef)dev;
 @end
+
+static void hidMatchedCB(void *ctx, IOReturn r, void *sender,
+                         IOHIDDeviceRef dev) {
+    (void)r; (void)sender;
+    [(__bridge AppDelegate *)ctx hidDeviceMatched:dev];
+}
+static void hidRemovedCB(void *ctx, IOReturn r, void *sender,
+                         IOHIDDeviceRef dev) {
+    (void)r; (void)sender;
+    [(__bridge AppDelegate *)ctx hidDeviceRemoved:dev];
+}
+static void hidReportCB(void *ctx, IOReturn r, void *sender,
+                        IOHIDReportType type, uint32_t reportID,
+                        uint8_t *report, CFIndex len) {
+    (void)r; (void)type; (void)reportID;
+    [(__bridge AppDelegate *)ctx hidReport:report length:len
+                                    device:(IOHIDDeviceRef)sender];
+}
 
 @implementation AppDelegate
 - (void)applicationDidFinishLaunching:(NSNotification *)note {
