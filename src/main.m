@@ -217,13 +217,8 @@ static PadIdentity identityFor(GCController *c, HIDIdentity hid) {
    Microsoft does not publish the wire format). GameController on
    Catalina gives profile=none for this pad, so live input, battery,
    and rumble go through IOKit HID reports directly. --- */
-@interface AppDelegate ()
-- (void)hidDeviceMatched:(IOHIDDeviceRef)dev;
-- (void)hidDeviceRemoved:(IOHIDDeviceRef)dev;
-- (void)hidReport:(const unsigned char *)data length:(CFIndex)len
-           device:(IOHIDDeviceRef)dev;
-@end
 
+@class AppDelegate;
 static void hidMatchedCB(void *ctx, IOReturn r, void *sender,
                          IOHIDDeviceRef dev) {
     (void)r; (void)sender;
@@ -264,6 +259,10 @@ static NSNumber *hidNumberProp(IOHIDDeviceRef dev, const char *key) {
 @property (nonatomic, copy) NSString *hidRaw;
 @property (nonatomic, copy) NSString *hidStatus;
 @property (nonatomic) BOOL hidOpened;
+- (void)hidDeviceMatched:(IOHIDDeviceRef)dev;
+- (void)hidDeviceRemoved:(IOHIDDeviceRef)dev;
+- (void)hidReport:(const unsigned char *)data length:(CFIndex)len
+           device:(IOHIDDeviceRef)dev;
 @end
 
 @implementation AppDelegate
